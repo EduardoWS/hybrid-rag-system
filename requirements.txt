@@ -1,0 +1,12 @@
+langchain
+langchain-community
+langchain-qdrant
+langchain-groq
+langchain-huggingface
+qdrant-client
+fastembed
+pymupdf
+pydantic>=2.0
+python-dotenv
+sentence-transformers
+flashrank

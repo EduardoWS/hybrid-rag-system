@@ -1,0 +1,6 @@
+qdrant_db
+datas
+.env
+venv
+__pycache__
+cache_ranker
