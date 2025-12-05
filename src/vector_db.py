@@ -2,6 +2,7 @@ import os
 from langchain_qdrant import QdrantVectorStore, FastEmbedSparse, RetrievalMode
 from qdrant_client import QdrantClient, models
 from langchain_huggingface import HuggingFaceEmbeddings
+from src.logger import logger
 
 # Configurações do Modelo
 # Escolha do Legal-BERTimbau para entender "juridiquês"
@@ -13,7 +14,7 @@ def obter_embeddings():
     """
     Carrega o modelo de embedding denso (Legal-BERT).
     """
-    print(f"\n\nCarregando modelo denso: {MODELO_DENSO}...")
+    logger.info(f"Carregando modelo denso: {MODELO_DENSO}...")
     embeddings = HuggingFaceEmbeddings(model_name=MODELO_DENSO)
     return embeddings
 
@@ -21,7 +22,7 @@ def obter_embeddings_esparsos():
     """
     Carrega o modelo de embedding esparso (BM25) para busca por palavras-chave.
     """
-    print(f"\n\nCarregando modelo esparso: {MODELO_ESPARSO}...")
+    logger.info(f"Carregando modelo esparso: {MODELO_ESPARSO}...")
     sparse_embeddings = FastEmbedSparse(model_name=MODELO_ESPARSO)
     return sparse_embeddings
 
@@ -35,7 +36,7 @@ def setup_vector_store(collection_name: str):
     
     # 2. Verifica se a coleção existe. Se não, cria com a configuração Híbrida.
     if not client.collection_exists(collection_name):
-        print(f"\n\nCriando coleção '{collection_name}' com suporte Híbrido...")
+        logger.info(f"Criando coleção '{collection_name}' com suporte Híbrido...")
         
         client.create_collection(
             collection_name=collection_name,
@@ -71,6 +72,6 @@ if __name__ == "__main__":
     # Teste rápido de inicialização
     try:
         store = setup_vector_store("teste_configuracao")
-        print("\n\nVector Store configurado com sucesso!")
+        logger.info("Vector Store configurado com sucesso!")
     except Exception as e:
-        print(f"\n\nErro na configuração: {e}")
+        logger.error(f"Erro na configuração: {e}")

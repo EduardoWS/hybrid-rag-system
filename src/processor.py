@@ -5,6 +5,7 @@ from langchain_core.documents import Document
 
 from src.ingestor import ler_pdf, calcular_hash_arquivo
 from src.vector_db import setup_vector_store
+from src.logger import logger
 
 def configurar_retriever(caminho_pdf: str):
     """
@@ -19,7 +20,7 @@ def configurar_retriever(caminho_pdf: str):
     file_hash = calcular_hash_arquivo(caminho_pdf)
     collection_name = f"doc_{file_hash}" # Nome da coleção no Qdrant será o hash
     
-    print(f"\n\nProcessando documento. Hash: {file_hash}")
+    logger.info(f"Processando documento. Hash: {file_hash}")
     
     # 2. Conecta ao Banco Vetorial (Qdrant)
     vectorstore = setup_vector_store(collection_name)
@@ -52,11 +53,11 @@ def configurar_retriever(caminho_pdf: str):
         count = client.count(collection_name=collection_name).count
         if count > 0:
             existe_dados = True
-            print(f"\n\n > Cache detectado! {count} vetores já existem no Qdrant.")
+            logger.info(f"Cache detectado! {count} vetores já existem no Qdrant.")
     except:
         pass
     
-    print("\n\nCarregando e indexando PDF...")
+    logger.info("Carregando e indexando PDF...")
     textos_paginas = ler_pdf(caminho_pdf)
     
     # Converte strings em objetos Document do LangChain
@@ -71,7 +72,7 @@ def configurar_retriever(caminho_pdf: str):
     
     # Adiciona documentos ao retriever (isso gera os filhos e vetores automaticamente)
     retriever.add_documents(docs, ids=None)
-    print(f"\n\nSucesso! {len(docs)} páginas indexadas.")
+    logger.info(f"Sucesso! {len(docs)} páginas indexadas.")
         
     return retriever
 
@@ -85,11 +86,11 @@ if __name__ == "__main__":
         
         # Teste de busca simples
         resultado = retriever.invoke("Quem é o devedor?")
-        print(f"\n\nBusca Teste: Encontrou {len(resultado)} documentos pais relevantes.")
+        logger.info(f"Busca Teste: Encontrou {len(resultado)} documentos pais relevantes.")
         if resultado:
-            print(f"\n\nTrecho do primeiro resultado: {resultado[0].page_content[:200]}...")
-            print(f"\n\nTrecho do segundo resultado: {resultado[1].page_content[:200]}...")
-            print(f"\n\nTrecho do terceiro resultado: {resultado[2].page_content[:200]}...")
-            print(f"\n\nTrecho do quarto resultado: {resultado[3].page_content[:200]}...")
+            logger.info(f"Trecho do primeiro resultado: {resultado[0].page_content[:200]}...")
+            logger.info(f"Trecho do segundo resultado: {resultado[1].page_content[:200]}...")
+            logger.info(f"Trecho do terceiro resultado: {resultado[2].page_content[:200]}...")
+            logger.info(f"Trecho do quarto resultado: {resultado[3].page_content[:200]}...")
     else:
-        print(f"Coloque um arquivo '{PDF_TESTE}' na raiz para testar.")
+        logger.warning(f"Coloque um arquivo '{PDF_TESTE}' na raiz para testar.")

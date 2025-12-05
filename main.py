@@ -4,6 +4,7 @@ import os
 import time
 from dotenv import load_dotenv
 from src.extractor import extrair_informacoes
+from src.logger import logger
 
 # Carrega variáveis de ambiente
 load_dotenv()
@@ -18,13 +19,11 @@ def main():
     
     # 2. Validação Básica
     if not os.path.exists(args.pdf):
-        print(f"\n\nErro: O arquivo '{args.pdf}' não foi encontrado.")
+        logger.error(f"O arquivo '{args.pdf}' não foi encontrado.")
         return
 
-    print("="*60)
-    print(f"\n\nINICIANDO PIPELINE DE EXTRAÇÃO")
-    print(f"\n\nArquivo: {args.pdf}")
-    print("="*60)
+    logger.info("INICIANDO PIPELINE DE EXTRAÇÃO")
+    logger.info(f"Arquivo: {args.pdf}")
 
     inicio = time.time()
 
@@ -41,20 +40,20 @@ def main():
                 
             tempo_total = time.time() - inicio
             
-            print("\n" + "="*60)
-            print(f"\n\nSUCESSO! Dados extraídos em {tempo_total:.2f} segundos.")
-            print(f"\n\nResultado salvo em: {args.output}")
-            print("="*60)
-            print("Conteúdo extraído:")
-            print(json.dumps(dados_dict, ensure_ascii=False, indent=2))
+            logger.info(f"SUCESSO! Dados extraídos em {tempo_total:.2f} segundos.")
+            logger.info(f"Resultado salvo em: {args.output}")
+            logger.info("Conteúdo extraído:")
+            # Log the JSON content line by line or as a block
+            for line in json.dumps(dados_dict, ensure_ascii=False, indent=2).split('\n'):
+                logger.info(line)
             
         else:
-            print("\n\nFalha: O sistema não conseguiu extrair as informações (retornou None).")
+            logger.error("Falha: O sistema não conseguiu extrair as informações (retornou None).")
 
     except Exception as e:
-        print(f"\n\nErro Crítico durante a execução: {e}")
+        logger.critical(f"Erro Crítico durante a execução: {e}")
         import traceback
-        traceback.print_exc()
+        logger.debug(traceback.format_exc())
 
 if __name__ == "__main__":
     main()

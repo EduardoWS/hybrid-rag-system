@@ -2,6 +2,7 @@ import hashlib
 import os
 import fitz  # PyMuPDF
 from typing import Optional
+from src.logger import logger
 
 def calcular_hash_arquivo(caminho_arquivo: str) -> str:
     """
@@ -30,8 +31,8 @@ def ler_pdf(caminho_arquivo: str) -> list[str]:
         texto = pagina.get_text()
         paginas.append(texto)
         
-    print(f"PDF carregado com sucesso: {len(paginas)} páginas extraídas.")
+    logger.info(f"PDF carregado com sucesso: {len(paginas)} páginas extraídas.")
     return paginas
 
 if __name__ == "__main__":
-    print("Módulo de ingestão pronto.")
+    logger.info("Módulo de ingestão pronto.")
