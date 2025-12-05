@@ -3,143 +3,239 @@ from langchain_groq import ChatGroq
 from pydantic import BaseModel, Field
 from typing import Optional
 from flashrank import Ranker, RerankRequest
+from langchain_core.documents import Document
 
-# módulos
 from src.processor import configurar_retriever
+from src.logger import logger
 
-# --- 1. Definição do Esquema de Dados (Pydantic) ---
-# Isso funciona como um "molde". O LLM é obrigado a preencher isso.
-class DadosSecuritizacao(BaseModel):
-    nome_devedor: Optional[str] = Field(
-        default=None, 
-        description="Nome legal completo da entidade Devedora (ex: Empresa X Ltda). Não confunda com Securitizadora ou Agente Fiduciário."
-    )
-    cnpj_devedor: Optional[str] = Field(
-        default=None, 
-        description="CNPJ da entidade Devedora no formato XX.XXX.XXX/XXXX-XX. Procure especificamente na seção de 'Definições' ou qualificação das partes."
-    )
-    data_emissao: Optional[str] = Field(
-        default=None, 
-        description="Data de emissão (ou 'Data da Emissão') do certificado (CRI/CRA). Procure na seção de 'Definições' ou no cabeçalho/fechamento."
-    )
+#LLM_NAME = "llama-3.3-70b-versatile"
+LLM_NAME = "meta-llama/llama-4-scout-17b-16e-instruct"
 
-# Reranking
-def reordenar_documentos(query: str, docs: list) -> list:
-    print(f"\n\nIniciando Reranking com FlashRank para {len(docs)} documentos...")
+# --- 1. Modelos de Dados Específicos para cada Passo ---
+
+class Passo1_Nome(BaseModel):
+    nome_devedor: Optional[str] = Field(default=None, description="Nome exato da empresa Devedora. NÃO é a Securitizadora.")
+
+class Passo2_CNPJ(BaseModel):
+    cnpj_devedor: Optional[str] = Field(default=None, description="CNPJ da empresa identificada.")
+
+class Passo3_Data(BaseModel):
+    data_emissao: Optional[str] = Field(default=None, description="A Data de Emissão dos Certificados.")
+
+class ResultadoFinal(BaseModel):
+    nome_devedor: Optional[str]
+    cnpj_devedor: Optional[str]
+    data_emissao: Optional[str]
+
+# --- 2. Função de Reranking Otimizada ---
+def buscar_e_filtrar(retriever, ranker, query_focada: str, top_k: int = 5) -> list:
+    """
+    Realiza o ciclo Busca -> Rerank -> Top K para UMA pergunta específica.
+    """
+    logger.info(f"   > Query: '{query_focada}'")
     
-    # Inicializar o Ranker (modelo Nano, super leve)
-    ranker = Ranker(model_name="ms-marco-MiniLM-L-12-v2", cache_dir="./cache_ranker")
-    
-    # Preparar o formato para o FlashRank
+    # 1. Busca Larga (Retrieval)
+    docs_iniciais = retriever.invoke(query_focada)
+    if not docs_iniciais:
+        return []
+
+    # 2. Preparação para FlashRank
     passages = [
         {"id": str(i), "text": d.page_content, "meta": d.metadata} 
-        for i, d in enumerate(docs)
+        for i, d in enumerate(docs_iniciais)
     ]
     
-    # Executar o rerank
-    rerank_request = RerankRequest(query=query, passages=passages)
+    # 3. Reranking
+    rerank_request = RerankRequest(query=query_focada, passages=passages)
     results = ranker.rerank(rerank_request)
     
-    # Reconstruir a lista de documentos ordenados
-    top_docs = []
-    print("\n\nTop 10 Documentos mais relevantes após Rerank:")
-    for i, res in enumerate(results[:10]):
-        meta = res["meta"]
-        score = res['score']
-        texto_preview = res['text'][:200].replace('\n', ' ') # Pega só o começo pra não poluir
-        
-        print(f"\n\n{i+1}. Página {meta.get('pagina')} (Score: {score:.4f})")
-        print(f"   Trecho: \"{texto_preview}...\"")
-        print("-" * 20)
-        
-        # Recriamos o objeto Document mantendo o metadata original
-        from langchain_core.documents import Document
-        top_docs.append(Document(page_content=res["text"], metadata=meta))
-        
-    return top_docs
+    # 4. Seleção dos Top K
+    melhores_docs = []
+    logger.info(f"Top {top_k} encontrados (Score máx: {results[0]['score']:.4f})")
+    
+    for res in results[:top_k]:
+        pagina = res['meta'].get('pagina', '?')
+        logger.info(f"   -> Página selecionada: {pagina} (Score: {res['score']:.4f})")
 
-# --- 2. Função Principal de Extração ---
+        melhores_docs.append(Document(page_content=res["text"], metadata=res["meta"]))
+        
+    return melhores_docs
+
+# --- 3. Extração Principal ---
 def extrair_informacoes(caminho_pdf: str):
-    print(f"\n\n--- Iniciando extração para: {os.path.basename(caminho_pdf)} ---")
+    logger.info(f"--- INICIANDO PROCESSO DE 3 PASSOS: {os.path.basename(caminho_pdf)} ---")
     
-    # A. Configura o Retriever (já com cache!)
+    # Inicializa componentes
     retriever = configurar_retriever(caminho_pdf)
-    
-    # B. Busca os documentos relevantes
-    # Forçamos a busca por termos chave que aparecem no glossário (como "Significa" e "inscrita")
-    query = """
-    Seção de Definições: "Devedora" significa...
-    "Data de Emissão" significa...
-    Qual o CNPJ/ME sob o nº?
-    Devedora inscrita no CNPJ.
-    """
-    print(f"\n\nBuscando documentos relevantes para: '{query}'...")
-    
-    docs_iniciais = retriever.invoke(query)
-    
-    # Se não achou nada, aborta
-    if not docs_iniciais:
-        print("\n\nNenhum documento relevante encontrado.")
-        return None
-    
-    # --- APLICANDO O RERANK ---
-    docs_filtrados = reordenar_documentos(query, docs_iniciais)
-        
-    print(f"\n\nEncontrados {len(docs_filtrados)} documentos refinados. Enviando para o LLM...")
+    ranker = Ranker(model_name="ms-marco-MiniLM-L-12-v2", cache_dir="./cache_ranker")
 
-    # C. Prepara o Contexto (Junta o texto das páginas encontradas)
-    # Inserido o número da página para ajudar na rastreabilidade se precisar debugar
-    contexto = "\n\n".join([f"[Página {d.metadata.get('pagina')}]\n{d.page_content}" for d in docs_filtrados])
+    # Inicializa o LLM
+    llm = ChatGroq(model=LLM_NAME, temperature=0)
+
+    # =========================================================================
+    # PASSO 1: IDENTIFICAR O NOME DA DEVEDORA
+    # =========================================================================
+    logger.info(">>> [1/3] Identificando NOME da Devedora...")
     
-    # D. Inicializa o LLM (Groq - Llama 3.3)
-    llm = ChatGroq(
-        model="llama-3.3-70b-versatile",
-        temperature=0, # Temperatura 0 para máxima precisão e zero criatividade
-        api_key=os.getenv("GROQ_API_KEY")
+    queries_p1 = [
+        'Definição de "Devedora", "Emitente" ou "Companhia" no glossário.',
+        'Preâmbulo: "Celebrado entre a Securitizadora e" significa a',
+    ]
+    
+    docs_p1 = []
+    ids_p1 = set()
+
+    for query in queries_p1:
+        docs = buscar_e_filtrar(retriever, ranker, query, top_k=7)
+        
+        for doc in docs:
+            pag_id = doc.metadata.get('pagina')
+            
+            if pag_id not in ids_p1:
+                docs_p1.append(doc)
+                ids_p1.add(pag_id)
+    
+    logger.info(f"Contexto consolidado: {len(docs_p1)} páginas únicas selecionadas.")
+    
+    # Ordena as páginas pelo número (ajuda o LLM a ler em ordem cronológica)
+    docs_p1.sort(key=lambda x: x.metadata.get('pagina', 0))
+    contexto_p1 = "\n----------------\n".join(
+        [f"[Página {d.metadata.get('pagina')}]\n{d.page_content}" for d in docs_p1]
     )
-    
-    # E. Configura a Saída Estruturada (A mágica do Pydantic!)
-    llm_estruturado = llm.with_structured_output(DadosSecuritizacao)
-    
-    # F. Prompt Final
-    prompt = f"""
+
+    prompt_p1 = f"""
     Você é um extrator de dados jurídicos especialista em Mercado de Capitais (CRI/CRA).
     Analise o contexto abaixo retirado de um Termo de Securitização.
     
-    Extraia EXATAMENTE os dados solicitados no esquema JSON.
-    Se não encontrar uma informação com certeza absoluta, retorne null (None).
+    REGRAS DE OURO (ANTI-ALUCINAÇÃO):
+    1. IDENTIFICAÇÃO DA DEVEDORA:
+       - A Devedora é a empresa que deve pagar o crédito (lastro).
+       - NÃO confunda com a "Securitizadora" (Ex: Virgo, True, Isec, Habitasec) que emite o título.
+       - NÃO confunda com o "Agente Fiduciário".
+       - Busque no "Preâmbulo" (início) ou na seção "Definições" por termos como: '"Devedora": Significa [Nome]...'.
     
-    ATENÇÃO:
-    - O Devedor NÃO é a Securitizadora (ex: Virgo, True, Isec).
-    - O Devedor NÃO é o Agente Fiduciário.
-    - O Devedor geralmente é chamado de "Devedora", "Companhia" ou "Emitente" (no caso de debêntures subjacentes).
-    - Busque o CNPJ na cláusula de "Definições" onde diz '"Devedora": Significa...'.
-    - Se achar datas conflitantes, priorize a "Data de Emissão" ou  "Data da Emissão" etc... definida no glossário.
-    
-    CONTEXTO DO DOCUMENTO:
-    {contexto}
-    """
-    
-    # G. Executa
-    print("\n\nProcessando com Llama 3.3...")
-    resultado = llm_estruturado.invoke(prompt)
-    
-    return resultado
+    Se a informação não estiver explícita no texto, retorne null.
 
-if __name__ == "__main__":
-    # Carrega as variáveis de ambiente (.env)
-    from dotenv import load_dotenv
-    load_dotenv()
+    Contexto:
+    {contexto_p1}
+    """
+
+    res_nome = llm.with_structured_output(Passo1_Nome).invoke(prompt_p1)
     
-    # Teste Final
-    PDF_TESTE = "datas\\CRI - 22E1325262_Termo de securitização_2022-07-18.pdf"
+    if not res_nome or not res_nome.nome_devedor:
+        logger.error("Falha no Passo 1: Não foi possível identificar o nome da Devedora.")
+        return None
+        
+    nome_alvo = res_nome.nome_devedor
+    logger.info(f"✓ Devedora Identificada: {nome_alvo}")
+
+    # =========================================================================
+    # PASSO 2: IDENTIFICAR O CNPJ (Focado no Nome)
+    # =========================================================================
+    logger.info(f">>> [2/3] Identificando CNPJ de '{nome_alvo}'...")
+
+    # Usamos o nome descoberto na query!
+    queries_p2 = [
+        f'Qual o CNPJ da {nome_alvo}? "inscrita no CNPJ sob o nº"',
+        f'Qualificação completa da {nome_alvo} sede e cnpj',
+        f'"{nome_alvo}" CNPJ' # Keyword search agressiva
+    ]
+
+    docs_p2 = []
+    ids_p2 = set()
     
-    if os.path.exists(PDF_TESTE):
-        dados = extrair_informacoes(PDF_TESTE)
-        print("\n\n" + "="*30)
-        print("RESULTADO FINAL DA EXTRAÇÃO")
-        print("="*30)
-        # Imprime como JSON
-        print(dados.model_dump_json(indent=2))
-    else:
-        print("Arquivo de teste não encontrado.")
+    for q in queries_p2:
+        # Top_k alto aqui porque CNPJ é difícil
+        docs = buscar_e_filtrar(retriever, ranker, q, top_k=6) 
+        for d in docs:
+            if d.metadata.get('pagina') not in ids_p2:
+                docs_p2.append(d)
+                ids_p2.add(d.metadata.get('pagina'))
+    
+    # Se não achou nada novo, usa o contexto do passo 1 (fallback)
+    if not docs_p2:
+        logger.warning("Passo 2 não retornou docs novos. Usando contexto do Passo 1.")
+        docs_p2 = docs_p1
+    
+    docs_p2.sort(key=lambda x: x.metadata.get('pagina', 0))
+    contexto_p2 = "\n----------------\n".join(
+        [f"[Página {d.metadata.get('pagina')}]\n{d.page_content}" for d in docs_p2]
+    )
+
+    prompt_p2 = f"""
+    Você deve encontrar o CNPJ da empresa: {nome_alvo}.
+    Você é um extrator de dados jurídicos especialista em Mercado de Capitais (CRI/CRA).
+    Analise o contexto abaixo retirado de um Termo de Securitização.
+    
+    REGRAS CRÍTICAS:
+    1. Extraia APENAS o CNPJ que estiver explicitamente vinculado ao nome "{nome_alvo}".
+    2. IGNORE CNPJs de outras empresas (Securitizadora, Banco, Agente Fiduciário).
+    
+    Contexto:
+    {contexto_p2}
+    """
+
+    res_p2 = llm.with_structured_output(Passo2_CNPJ).invoke(prompt_p2)
+    cnpj_final = res_p2.cnpj_devedor if res_p2 else None
+    
+    logger.info(f"✓ CNPJ Encontrado: {cnpj_final}")
+
+    # =========================================================================
+    # PASSO 3: IDENTIFICAR A DATA DE EMISSÃO (Focado na Data)
+    # =========================================================================
+    logger.info(">>> [3/3] Buscando DATA DE EMISSÃO...")
+    
+    queries_p3 = [
+        'Definição de "Data de Emissão" no glossário (Cláusula 1).',
+        '"Data de Emissão": Significa...',
+        'A Data de Emissão dos CRA/CRI será...',
+        'Características da Oferta: Data de Emissão'
+    ]
+    
+    docs_p3 = []
+    ids_p3 = set()
+    
+    for q in queries_p3:
+        docs = buscar_e_filtrar(retriever, ranker, q, top_k=5) 
+        for d in docs:
+            if d.metadata.get('pagina') not in ids_p3:
+                docs_p3.append(d)
+                ids_p3.add(d.metadata.get('pagina'))
+    
+    # Se não achou nada novo, usa o contexto do passo 1 (fallback)
+    if not docs_p3:
+        logger.warning("Passo 3 não retornou docs novos. Usando contexto do Passo 1.")
+        docs_p3 = docs_p1
+    
+    docs_p3.sort(key=lambda x: x.metadata.get('pagina', 0))
+    contexto_p3 = "\n----------------\n".join(
+        [f"[Página {d.metadata.get('pagina')}]\n{d.page_content}" for d in docs_p3]
+    )
+    
+
+    prompt_data = f"""
+    Identifique a "Data de Emissão" dos títulos (CRA/CRI/Certificados).
+    
+    REGRAS CRÍTICAS DE DATA:
+    1. Busque pela definição formal: '"Data de Emissão": Significa...'.
+    2. NÃO confunda com a "Data de Assinatura" do contrato (que geralmente está no final ou no preâmbulo).
+    3. Se houver uma data definida como "Data de Emissão" no Glossário ou nas Características da Oferta, use essa.
+    4. Se o texto disser "A Data de Emissão será [DATA]", use essa.
+
+    Se a informação não estiver explícita no texto, retorne null.
+    
+    Contexto:
+    {contexto_p3}
+    """
+    res_data = llm.with_structured_output(Passo3_Data).invoke(prompt_data)
+    data_final = res_data.data_emissao if res_data else None
+    logger.info(f"✓ Data Encontrada: {data_final}")
+    
+    # =========================================================================
+    # CONSOLIDAÇÃO
+    # =========================================================================
+    return ResultadoFinal(
+        nome_devedor=nome_alvo,
+        cnpj_devedor=cnpj_final,
+        data_emissao=data_final
+    )

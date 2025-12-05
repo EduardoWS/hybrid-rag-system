@@ -4,3 +4,6 @@ datas
 venv
 __pycache__
 cache_ranker
+resultado_cri.json
+resultado_cra.json
+resultado.json
