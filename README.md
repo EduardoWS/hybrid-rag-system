@@ -1,12 +1,12 @@
 # Extrator de Dados de Securitização (RAG Híbrido)
 
-Este projeto é um sistema de **RAG (Retrieval-Augmented Generation) Híbrido** desenvolvido para extrair informações específicas de documentos jurídicos, especificamente **Termos de Securitização** (CRI/CRA).
+Desenvolvi este projeto de **RAG (Retrieval-Augmented Generation) Híbrido** para extrair informações específicas de documentos jurídicos, especificamente **Termos de Securitização** (CRI/CRA).
 
 O sistema utiliza técnicas avançadas de busca e processamento de linguagem natural para identificar e estruturar dados críticos como **Nome da Devedora**, **CNPJ da Devedora** e **Data de Emissão**.
 
 ## Visão Geral da Solução
 
-A solução foi arquitetada para lidar com a complexidade e o "juridiquês" dos documentos financeiros brasileiros. O pipeline de processamento segue as seguintes etapas:
+Arquitetei a solução para lidar com a complexidade e o "juridiquês" dos documentos financeiros brasileiros. O pipeline de processamento segue as seguintes etapas:
 
 1.  **Ingestão de Dados**: Leitura e processamento do PDF utilizando `PyMuPDF`.
 2.  **Armazenamento Vetorial Híbrido (Qdrant)**:
@@ -16,8 +16,32 @@ A solução foi arquitetada para lidar com a complexidade e o "juridiquês" dos 
     *   Estratégia **Multi-Step Query**: Realiza buscas focadas para cada campo desejado (Devedor, CNPJ, Data).
     *   **FlashRank**: Refina os resultados da busca inicial utilizando o modelo `ms-marco-MiniLM-L-12-v2` para reordenar os trechos mais relevantes.
 4.  **Extração com LLM**:
-    *   Utiliza o modelo **Llama 3.3-70b-versatile** (via Groq) para analisar o contexto consolidado.
+    *   Utiliza o modelo **Llama 4 Scout 17B** (via Groq) para analisar o contexto consolidado.
     *   Gera uma saída estruturada (JSON) garantida por validação `Pydantic`.
+
+### Estratégia de Recuperação (Parent Document Retriever)
+
+Uma das maiores dificuldades em RAG é o equilíbrio entre encontrar o trecho exato e fornecer contexto suficiente para a LLM. Utilizei o **Parent Document Retriever** para resolver isso:
+
+*   **Indexação por Chunks Pequenos ("Filhos")**: O PDF é fragmentado em partes pequenas (400 caracteres) para otimizar a precisão da busca vetorial (match exato de termos).
+*   **Recuperação de Páginas Inteiras ("Pais")**: Quando um chunk é encontrado, o sistema recupera e entrega para a LLM a **página inteira** de onde ele veio.
+
+Isso garante que o modelo tenha acesso ao contexto completo (cláusulas vizinhas, títulos de seção), essencial para evitar interpretações erradas comuns em fragmentos curtos.
+
+### Estratégia de Extração em 3 Etapas (Chain of Thought)
+
+Para contornar as limitações de janela de contexto dos modelos gratuitos (e evitar alucinações comuns em textos longos), dividi a extração em um fluxo sequencial lógico. Em vez de pedir tudo de uma vez ("Quem é o devedor, o CNPJ e a data?"), o sistema realiza buscas cirúrgicas:
+
+1.  **Passo 1: Identificação da Devedora**:
+    *   O sistema busca primeiro apenas por definições de "Devedora" ou "Emitente".
+    *   Isso isola o nome da empresa correta, evitando confusão com a Securitizadora ou o Agente Fiduciário.
+
+2.  **Passo 2: CNPJ (Busca Contextualizada)**:
+    *   Com o nome da Devedora em mãos (do Passo 1), o sistema faz uma nova busca vetorial específica: *"Qual o CNPJ da empresa [NOME_ENCONTRADO]?"*.
+    *   Isso aumenta drasticamente a precisão, pois o retriever foca apenas nos trechos que mencionam aquela empresa específica.
+
+3.  **Passo 3: Data de Emissão**:
+    *   Realiza uma busca independente focada exclusivamente em termos como "Data de Emissão" e suas definições no glossário.
 
 ## Como Rodar o Projeto
 
